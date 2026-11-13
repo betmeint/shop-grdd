@@ -1,63 +1,81 @@
-const products = [
-  { id: 1, title: 'Ноутбук 15"', category: 'Компьютеры', price: 85067 },
-  { id: 2, title: 'Монитор 27"', category: 'Компьютеры', price: 28067 },
-  { id: 3, title: 'Клавиатура', category: 'Аксессуары', price: 6700 },
-  { id: 4, title: 'маленькие наушники', category: 'Аксессуары', price: 2670 },
-  { id: 5, title: 'Клавиатура механическая', category: 'Аксессуары', price: 9900 },
-  { id: 6, title: '3d принтер', category: 'компьютеры', price: 67000 },
-  { id: 7, title: 'RTX 6090 TI', category: 'хардвейр', price: 6700000 }
-];
-
+const API = 'http://localhost:3000/api';
+let products = [];
 const cart = [];
 
-document.addEventListener('DOMContentLoaded', () => {
-  const catalog = document.getElementById('catalog');
-  const cartCount = document.getElementById('cart-count');
-  const cartSum = document.getElementById('cart-sum');
-  const clearCartButton = document.getElementById('clear-cart');
+const catalog = document.getElementById('catalog');
+const cartCount = document.getElementById('cart-count');
+const cartSum = document.getElementById('cart-sum');
+const nameInput = document.getElementById('customer-name');
 
-  if (!catalog || !cartCount || !cartSum || !clearCartButton) {
-    document.body.insertAdjacentHTML('beforeend',
-      '<p style="margin:20px;color:#b91c1c">Ошибка: не найдены нужные элементы HTML. Проверьте index.html.</p>');
-    console.error('Не найдены элементы: catalog, cart-count, cart-sum или clear-cart.');
+function renderProducts() {
+  catalog.innerHTML = products.map(p => `
+    <div class="card">
+      <div class="category">${p.category}</div>
+      <h3>${p.title}</h3>
+      <div class="price">${Number(p.price).toLocaleString('ru-RU')} ₽</div>
+      <div class="stock">В наличии: ${p.stock} шт.</div>
+      <button data-id="${p.id}" ${p.stock === 0 ? 'disabled' : ''}>В корзину</button>
+    </div>
+  `).join('');
+}
+
+function renderCart() {
+  cartCount.textContent = cart.length;
+  cartSum.textContent = cart
+    .reduce((sum, p) => sum + Number(p.price), 0)
+    .toLocaleString('ru-RU');
+}
+
+function groupCart() {
+  const counts = {};
+  cart.forEach(p => { counts[p.id] = (counts[p.id] || 0) + 1; });
+  return Object.entries(counts).map(([id, quantity]) => ({ id: Number(id), quantity }));
+}
+
+catalog.addEventListener('click', e => {
+  if (e.target.tagName !== 'BUTTON') return;
+  const product = products.find(p => p.id === Number(e.target.dataset.id));
+  const inCart = cart.filter(p => p.id === product.id).length;
+  if (inCart >= product.stock) {
+    alert('Больше нет в наличии');
     return;
   }
-
-  function renderProducts() {
-    catalog.innerHTML = products.map(product => `
-      <div class="card">
-        <div class="category">${product.category}</div>
-        <h3>${product.title}</h3>
-        <div class="price">${product.price.toLocaleString('ru-RU')} ₽</div>
-        <button type="button" data-id="${product.id}">В корзину</button>
-      </div>
-    `).join('');
-  }
-
-  function renderCart() {
-    cartCount.textContent = cart.length;
-    const sum = cart.reduce((total, product) => total + product.price, 0);
-    cartSum.textContent = sum.toLocaleString('ru-RU');
-  }
-
-  catalog.addEventListener('click', event => {
-    const button = event.target.closest('button[data-id]');
-    if (!button) return;
-
-    const productId = Number(button.dataset.id);
-    const product = products.find(item => item.id === productId);
-    if (product) {
-      cart.push(product);
-      renderCart();
-      console.log('В корзину добавлен товар:', product.title);
-    }
-  });
-
-  clearCartButton.addEventListener('click', () => {
-    cart.length = 0;
-    renderCart();
-  });
-
-  renderProducts();
+  cart.push(product);
   renderCart();
 });
+
+async function loadProducts() {
+  try {
+    const response = await fetch(API + '/products');
+    if (!response.ok) throw new Error('Ошибка сервера: ' + response.status);
+    products = await response.json();
+    renderProducts();
+  } catch (err) {
+    catalog.innerHTML = '<p>Не удалось загрузить товары. Запущен ли сервер?</p>';
+    console.error(err);
+  }
+}
+
+async function checkout() {
+  const name = nameInput.value.trim();
+  if (!name) return alert('Введите имя');
+  if (cart.length === 0) return alert('Корзина пуста');
+  try {
+    const response = await fetch(API + '/orders', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ customerName: name, items: groupCart() })
+    });
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.error || 'Ошибка оформления заказа');
+    alert('Заказ №' + data.orderId + ' оформлен. Сумма: ' + Number(data.total).toLocaleString('ru-RU') + ' ₽');
+    cart.length = 0;
+    renderCart();
+    await loadProducts();
+  } catch (err) {
+    alert(err.message);
+  }
+}
+
+document.getElementById('checkout').addEventListener('click', checkout);
+loadProducts();
