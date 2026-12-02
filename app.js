@@ -1,4 +1,4 @@
-const API = 'http://localhost:3000/api';
+const API = location.protocol === 'file:' ? 'http://localhost:3000/api' : '/api';
 let products = [];
 const cart = [];
 let page = 1;
@@ -165,6 +165,7 @@ function updateAuthUI() {
   const user = JSON.parse(localStorage.getItem('user') || 'null');
   document.getElementById('auth-guest').hidden = !!user;
   document.getElementById('auth-user').hidden = !user;
+  document.getElementById('admin-link').hidden = user?.role !== 'admin';
   if (user) document.getElementById('user-email').textContent = user.email;
 }
 

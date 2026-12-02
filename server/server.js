@@ -4,10 +4,19 @@ const cors = require('cors');
 const mysql = require('mysql2/promise');
 const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
+const path = require('node:path');
 
 const app = express();
 app.use(cors());
 app.use(express.json());
+
+// Отдаём только файлы интерфейса магазина.
+const shopRoot = path.join(__dirname, '..');
+for (const file of ['index.html', 'style.css', 'app.js', 'admin.html', 'admin.js']) {
+  app.get(file === 'index.html' ? ['/', '/index.html'] : '/' + file, (req, res) => {
+    res.sendFile(file, { root: shopRoot });
+  });
+}
 
 const pool = mysql.createPool({
   host: process.env.DB_HOST,
@@ -74,7 +83,7 @@ app.get('/api/categories', async (req, res) => {
 
 // ---------- Оформление заказа (транзакция) ----------
 app.post('/api/orders', auth, async (req, res) => {
-  const { items } = req.body;
+  const { items } = req.body || {};
   if (!Array.isArray(items) || items.length === 0) {
     return res.status(400).json({ error: 'Некорректные данные заказа' });
   }
@@ -82,21 +91,24 @@ app.post('/api/orders', auth, async (req, res) => {
   // Объединяем повторяющиеся товары: { id -> количество }
   const wanted = new Map();
   for (const item of items) {
-    const id = Number(item.id);
-    const qty = Number(item.quantity);
-    if (!Number.isInteger(id) || !Number.isInteger(qty) || qty <= 0) {
+    const id = Number(item?.id);
+    const qty = Number(item?.quantity);
+    const total = (wanted.get(id) || 0) + qty;
+    if (!Number.isSafeInteger(id) || id <= 0 || !Number.isSafeInteger(qty) ||
+        qty <= 0 || !Number.isSafeInteger(total)) {
       return res.status(400).json({ error: 'Некорректные данные заказа' });
     }
-    wanted.set(id, (wanted.get(id) || 0) + qty);
+    wanted.set(id, total);
   }
 
-  const conn = await pool.getConnection();
+  let conn;
   try {
+    conn = await pool.getConnection();
     await conn.beginTransaction();
 
     let total = 0;
     const lines = [];
-    for (const [id, qty] of wanted) {
+    for (const [id, qty] of [...wanted].sort(([a], [b]) => a - b)) {
       const [found] = await conn.execute(
         'SELECT id, title, price, stock FROM products WHERE id = ? FOR UPDATE',
         [id]
@@ -129,14 +141,14 @@ app.post('/api/orders', auth, async (req, res) => {
     await conn.commit();
     res.status(201).json({ orderId: order.insertId, total });
   } catch (err) {
-    await conn.rollback();
+    if (conn) await conn.rollback().catch(error => console.error(error));
     if (err instanceof HttpError) {
       return res.status(err.status).json({ error: err.message });
     }
     console.error(err);
     res.status(500).json({ error: 'Ошибка сервера' });
   } finally {
-    conn.release();
+    if (conn) conn.release();
   }
 });
 
@@ -157,12 +169,12 @@ app.get('/api/search', async (req, res) => {
 
 // ---------- Регистрация и вход ----------
 app.post('/api/register', async (req, res) => {
-  const { email, password } = req.body;
-  if (!email || !/^\S+@\S+\.\S+$/.test(email)) {
+  const { email, password } = req.body || {};
+  if (typeof email !== 'string' || email.length > 100 || !/^\S+@\S+\.\S+$/.test(email)) {
     return res.status(400).json({ error: 'Некорректный email' });
   }
-  if (!password || password.length < 6) {
-    return res.status(400).json({ error: 'Пароль должен быть не короче 6 символов' });
+  if (typeof password !== 'string' || password.length < 6 || Buffer.byteLength(password) > 72) {
+    return res.status(400).json({ error: 'Пароль должен содержать от 6 символов и занимать не больше 72 байт' });
   }
   try {
     const hash = await bcrypt.hash(password, 10);
@@ -181,11 +193,14 @@ app.post('/api/register', async (req, res) => {
 });
 
 app.post('/api/login', async (req, res) => {
-  const { email, password } = req.body;
+  const { email, password } = req.body || {};
+  if (typeof email !== 'string' || typeof password !== 'string') {
+    return res.status(401).json({ error: 'Неверный email или пароль' });
+  }
   try {
     const [rows] = await pool.execute('SELECT * FROM users WHERE email = ?', [email]);
     const user = rows[0];
-    const ok = user && await bcrypt.compare(password || '', user.password_hash);
+    const ok = user && await bcrypt.compare(password, user.password_hash);
     if (!ok) return res.status(401).json({ error: 'Неверный email или пароль' });
 
     const token = jwt.sign(
@@ -201,7 +216,7 @@ app.post('/api/login', async (req, res) => {
 });
 
 // ---------- Управление товарами (только администратор) ----------
-function validateProduct(body) {
+function validateProduct(body = {}) {
   const { title, price, stock, category_id } = body;
   if (typeof title !== 'string' || title.trim() === '' || title.trim().length > 100) {
     return 'Название: от 1 до 100 символов';
@@ -272,7 +287,10 @@ app.delete('/api/products/:id', auth, adminOnly, async (req, res) => {
 });
 
 // ---------- Каталог: поиск, фильтр, сортировка, страницы ----------
-app.get('/api/catalog', async (req, res) => {
+app.get('/api/catalog', catalog);
+app.get('/api/admin/products', auth, adminOnly, catalog);
+
+async function catalog(req, res) {
   try {
     const search = typeof req.query.search === 'string' ? req.query.search.trim() : '';
     const category = Number(req.query.category);
@@ -312,7 +330,7 @@ app.get('/api/catalog', async (req, res) => {
     const offset = (page - 1) * limit;
     // LIMIT и OFFSET вычислены из проверенных целых чисел.
     const [items] = await pool.execute(
-      `SELECT p.id, p.title, p.price, p.stock, c.name AS category
+      `SELECT p.id, p.title, p.price, p.stock, p.category_id, c.name AS category
        FROM products p
        JOIN categories c ON c.id = p.category_id
        ${whereSql}
@@ -325,7 +343,7 @@ app.get('/api/catalog', async (req, res) => {
     console.error(err);
     res.status(500).json({ error: 'Ошибка сервера' });
   }
-});
+}
 
 app.listen(process.env.PORT, () => {
   console.log('Сервер запущен: http://localhost:' + process.env.PORT);

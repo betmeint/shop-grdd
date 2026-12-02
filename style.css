@@ -25,6 +25,10 @@ header h1 {
   font-size: 26px;
 }
 
+header a {
+  color: inherit;
+}
+
 .cart-panel {
   display: flex;
   align-items: center;
