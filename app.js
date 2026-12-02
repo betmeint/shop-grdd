@@ -1,21 +1,35 @@
 const API = 'http://localhost:3000/api';
 let products = [];
 const cart = [];
+let page = 1;
+let pages = 1;
 
 const catalog = document.getElementById('catalog');
 const cartCount = document.getElementById('cart-count');
 const cartSum = document.getElementById('cart-sum');
+const searchInput = document.getElementById('search');
+const categorySelect = document.getElementById('category');
+const sortSelect = document.getElementById('sort');
+const cardTemplate = document.getElementById('product-card');
+const pageInfo = document.getElementById('page-info');
+const prevButton = document.getElementById('prev');
+const nextButton = document.getElementById('next');
+let catalogRequest = 0;
+let searchTimer;
 
 function renderProducts() {
-  catalog.innerHTML = products.map(p => `
-    <div class="card">
-      <div class="category">${p.category}</div>
-      <h3>${p.title}</h3>
-      <div class="price">${Number(p.price).toLocaleString('ru-RU')} ₽</div>
-      <div class="stock">В наличии: ${p.stock} шт.</div>
-      <button data-id="${p.id}" ${p.stock === 0 ? 'disabled' : ''}>В корзину</button>
-    </div>
-  `).join('');
+  const cards = products.map(product => {
+    const card = cardTemplate.content.cloneNode(true);
+    card.querySelector('.category').textContent = product.category;
+    card.querySelector('h3').textContent = product.title;
+    card.querySelector('.price').textContent = Number(product.price).toLocaleString('ru-RU') + ' ₽';
+    card.querySelector('.stock').textContent = 'В наличии: ' + product.stock + ' шт.';
+    const button = card.querySelector('button');
+    button.dataset.id = product.id;
+    button.disabled = Number(product.stock) <= 0;
+    return card;
+  });
+  catalog.replaceChildren(...cards);
 }
 
 function renderCart() {
@@ -34,6 +48,7 @@ function groupCart() {
 catalog.addEventListener('click', e => {
   if (e.target.tagName !== 'BUTTON') return;
   const product = products.find(p => p.id === Number(e.target.dataset.id));
+  if (!product) return;
   const inCart = cart.filter(p => p.id === product.id).length;
   if (inCart >= product.stock) {
     alert('Больше нет в наличии');
@@ -43,17 +58,67 @@ catalog.addEventListener('click', e => {
   renderCart();
 });
 
-async function loadProducts() {
+// ---------- Каталог с фильтрами и страницами ----------
+async function loadCatalog() {
+  clearTimeout(searchTimer);
+  const request = ++catalogRequest;
+  prevButton.disabled = true;
+  nextButton.disabled = true;
+  const params = new URLSearchParams({ page, limit: 8 });
+  if (searchInput.value.trim()) params.set('search', searchInput.value.trim());
+  if (categorySelect.value) params.set('category', categorySelect.value);
+  if (sortSelect.value) params.set('sort', sortSelect.value);
   try {
-    const response = await fetch(API + '/products');
+    const response = await fetch(API + '/catalog?' + params);
     if (!response.ok) throw new Error('Ошибка сервера: ' + response.status);
-    products = await response.json();
+    const data = await response.json();
+    if (request !== catalogRequest) return;
+    products = data.items;
+    page = data.page;
+    pages = data.pages;
     renderProducts();
+    if (products.length === 0) catalog.innerHTML = '<p>Ничего не найдено</p>';
+    pageInfo.textContent = 'Страница ' + page + ' из ' + pages;
+    prevButton.disabled = page <= 1;
+    nextButton.disabled = page >= pages;
   } catch (err) {
+    if (request !== catalogRequest) return;
+    products = [];
+    pageInfo.textContent = '';
     catalog.innerHTML = '<p>Не удалось загрузить товары. Запущен ли сервер?</p>';
     console.error(err);
   }
 }
+
+async function loadCategories() {
+  try {
+    const response = await fetch(API + '/categories');
+    if (!response.ok) throw new Error('Ошибка сервера: ' + response.status);
+    const list = await response.json();
+    categorySelect.append(...list.map(category => new Option(category.name, category.id)));
+  } catch (err) {
+    categorySelect.options[0].text = 'Категории недоступны';
+    categorySelect.disabled = true;
+    console.error(err);
+  }
+}
+
+function resetAndLoad() {
+  page = 1;
+  loadCatalog();
+}
+
+searchInput.addEventListener('input', () => {
+  catalogRequest++;
+  prevButton.disabled = true;
+  nextButton.disabled = true;
+  clearTimeout(searchTimer);
+  searchTimer = setTimeout(resetAndLoad, 300);
+});
+categorySelect.addEventListener('change', resetAndLoad);
+sortSelect.addEventListener('change', resetAndLoad);
+prevButton.addEventListener('click', () => { page--; loadCatalog(); });
+nextButton.addEventListener('click', () => { page++; loadCatalog(); });
 
 async function checkout() {
   const token = localStorage.getItem('token');
@@ -77,7 +142,7 @@ async function checkout() {
     alert('Заказ №' + data.orderId + ' оформлен. Сумма: ' + Number(data.total).toLocaleString('ru-RU') + ' ₽');
     cart.length = 0;
     renderCart();
-    await loadProducts();
+    await loadCatalog();
   } catch (err) {
     alert(err.message);
   }
@@ -140,4 +205,5 @@ document.getElementById('register-btn').addEventListener('click', register);
 document.getElementById('logout-btn').addEventListener('click', logout);
 
 updateAuthUI();
-loadProducts();
+loadCategories();
+loadCatalog();
