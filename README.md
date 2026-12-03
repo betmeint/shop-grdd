@@ -74,4 +74,4 @@ mysql -u root -p -e "SELECT COUNT(*) FROM shop_db.products; SELECT COUNT(*) FROM
 
 ## Автор
 
-ФИО, группа
+Кушманов Ярослав Алексеевич, ВЕБ-25-1
